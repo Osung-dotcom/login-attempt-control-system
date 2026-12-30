@@ -1,0 +1,72 @@
+import hashlib, hmac, os, time, json, argparse
+from datetime import datetime
+
+USERS_FILE = "users.json"
+LOG_FILE = "login_attempts.log"
+MAX_ATTEMPTS = 3
+LOCK_TIME = 300
+
+def load_users():
+    try:
+        with open(USERS_FILE) as f: return json.load(f)
+    except: return {}
+
+def save_users(users):
+    with open(USERS_FILE, "w") as f: json.dump(users, f, indent=2)
+
+def hash_password(password, salt=None):
+    if salt is None: salt = os.urandom(16)
+    else: salt = bytes.fromhex(salt)
+    h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100000)
+    return salt.hex(), h.hex()
+
+def log_attempt(username, success):
+    with open(LOG_FILE, "a") as f:
+        f.write(f"{datetime.now()} | user={username} | {'SUCCESS' if success else 'FAILURE'}\n")
+
+def register(username, password):
+    users = load_users()
+    salt, h = hash_password(password)
+    users[username] = {"salt": salt, "hash": h, "failed": 0, "locked_until": 0}
+    save_users(users)
+    print(f"User '{username}' registered.")
+
+def login(username, password):
+    users = load_users()
+    user = users.get(username)
+    generic_msg = "Invalid username or password."
+    if user:
+        if time.time() < user["locked_until"]:
+            left = int(user["locked_until"] - time.time())
+            print(f"Account locked. Try again in {left//60}m {left%60}s.")
+            log_attempt(username, False)
+            return False
+        _, h = hash_password(password, user["salt"])
+        if hmac.compare_digest(h, user["hash"]):
+            user["failed"] = 0
+            user["locked_until"] = 0
+            save_users(users)
+            print(f"Login successful! Welcome {username}.")
+            log_attempt(username, True)
+            return True
+    if user:
+        user["failed"] += 1
+        if user["failed"] >= MAX_ATTEMPTS:
+            user["locked_until"] = time.time() + LOCK_TIME
+            print("Too many attempts. Account locked for 5 minutes.")
+        else:
+            print(f"{generic_msg} Attempts left: {MAX_ATTEMPTS - user['failed']}")
+        save_users(users)
+    else:
+        print(generic_msg)
+    log_attempt(username, False)
+    return False
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description="Login Attempt Control System")
+    p.add_argument("command", choices=["register", "login"])
+    p.add_argument("username")
+    p.add_argument("password")
+    a = p.parse_args()
+    if a.command == "register": register(a.username, a.password)
+    else: login(a.username, a.password)
